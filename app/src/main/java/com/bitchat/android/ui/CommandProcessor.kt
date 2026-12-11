@@ -24,6 +24,7 @@ class CommandProcessor(
         CommandSuggestion("/m", listOf("/msg"), "<nickname> [message]", "send private message"),
         CommandSuggestion("/slap", emptyList(), "<nickname>", "slap someone with a trout"),
         CommandSuggestion("/sos", emptyList(), "[medical|trapped|hazard|supplies|cancel] [note]", "broadcast offline disaster SOS beacon"),
+        CommandSuggestion("/triage", emptyList(), null, "open disaster triage queue and CSV exporter"),
         CommandSuggestion("/unblock", emptyList(), "<nickname>", "unblock a peer"),
         CommandSuggestion("/w", emptyList(), null, "see who's online")
     )
@@ -47,6 +48,7 @@ class CommandProcessor(
             "/slap" -> handleActionCommand(parts, "slaps", "around a bit with a large trout 🐟", meshService, myPeerID, onSendMessage)
             "/channels" -> handleChannelsCommand()
             "/sos" -> handleSosCommand(parts, viewModel)
+            "/triage" -> handleTriageCommand(viewModel)
             else -> handleUnknownCommand(cmd)
         }
         
@@ -359,6 +361,12 @@ class CommandProcessor(
         messageManager.addMessage(systemMessage)
     }
     
+    private fun handleTriageCommand(viewModel: ChatViewModel?) {
+        if (viewModel != null) {
+            viewModel.showTriageDashboard()
+        }
+    }
+
     private fun handleSosCommand(parts: List<String>, viewModel: ChatViewModel?) {
         if (viewModel == null) return
 

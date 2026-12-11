@@ -176,6 +176,7 @@ class ChatViewModel(
     val peerDirect: StateFlow<Map<String, Boolean>> = state.peerDirect
     val showAppInfo: StateFlow<Boolean> = state.showAppInfo
     val showMeshPeerList: StateFlow<Boolean> = state.showMeshPeerList
+    val showTriageDashboard: StateFlow<Boolean> = state.showTriageDashboard
     val privateChatSheetPeer: StateFlow<String?> = state.privateChatSheetPeer
     val showVerificationSheet: StateFlow<Boolean> = state.showVerificationSheet
     val showSecurityVerificationSheet: StateFlow<Boolean> = state.showSecurityVerificationSheet
@@ -300,6 +301,11 @@ class ChatViewModel(
         try {
             val nostrTransport = com.bitchat.android.nostr.NostrTransport.getInstance(getApplication())
             nostrTransport.senderPeerID = meshService.myPeerID
+        } catch (_: Exception) { }
+
+        // Restore & resume any crash-persisted active SOS emergency broadcast
+        try {
+            emergencyManager.resumeActiveSosIfNeeded(getApplication(), meshService)
         } catch (_: Exception) { }
 
         // Note: Mesh service is now started by MainActivity
@@ -810,6 +816,14 @@ class ChatViewModel(
         state.setShowMeshPeerList(false)
     }
 
+    fun showTriageDashboard() {
+        state.setShowTriageDashboard(true)
+    }
+
+    fun hideTriageDashboard() {
+        state.setShowTriageDashboard(false)
+    }
+
     fun showPrivateChatSheet(peerID: String) {
         state.setPrivateChatSheetPeer(peerID)
     }
@@ -911,13 +925,20 @@ class ChatViewModel(
     // MARK: - Disaster SOS & Emergency Beacon
     val emergencyManager = com.bitchat.android.features.emergency.EmergencyManager.shared
 
-    fun broadcastSos(severity: com.bitchat.android.features.emergency.EmergencySeverity, note: String) {
+    fun broadcastSos(
+        severity: com.bitchat.android.features.emergency.EmergencySeverity,
+        note: String,
+        enableTorchStrobe: Boolean = false,
+        enableRescueWhistle: Boolean = false
+    ) {
         emergencyManager.broadcastSos(
             context = getApplication(),
             meshService = meshService,
             myNickname = nickname.value,
             severity = severity,
-            note = note
+            note = note,
+            enableTorchStrobe = enableTorchStrobe,
+            enableRescueWhistle = enableRescueWhistle
         )
     }
 
@@ -950,6 +971,7 @@ class ChatViewModel(
         channelManager.clearAllChannels()
         privateChatManager.clearAllPrivateChats()
         dataManager.clearAllData()
+        emergencyManager.clearAllData(getApplication())
         
         // Clear seen message store
         try {

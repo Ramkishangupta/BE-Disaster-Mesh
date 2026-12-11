@@ -50,6 +50,9 @@ class BitchatApplication : Application() {
         // Initialize mesh service preferences
         try { com.bitchat.android.service.MeshServicePreferences.init(this) } catch (_: Exception) { }
 
+        // Restore crash-safe offline emergency SOS & triage state
+        try { com.bitchat.android.features.emergency.EmergencyManager.shared.initialize(this) } catch (_: Exception) { }
+
         // Proactively start the foreground service to keep mesh alive
         try { com.bitchat.android.service.MeshForegroundService.start(this) } catch (_: Exception) { }
 

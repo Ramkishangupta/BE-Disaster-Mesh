@@ -270,4 +270,105 @@ class EmergencyBeaconTest {
         assertEquals(3, decodedBeacon.sequenceNumber)
         assertEquals(12, decodedBeacon.fixAgeSeconds)
     }
+
+    @Test
+    fun `test crash-safe emergency persistence serialization and 24h expiry pruning`() {
+        val now = 1700000100000L
+        val pubKey = ByteArray(32) { 0x3C }
+        val mySos = EmergencyBeacon(
+            id = "MY-SOS-1",
+            senderPeerID = samplePeerID,
+            senderNickname = "Me",
+            severity = EmergencySeverity.TRAPPED_SEARCH_RESCUE,
+            batteryPercent = 18,
+            timestamp = now - 60_000L,
+            sequenceNumber = 3,
+            signerPublicKey = pubKey
+        )
+        val freshVictim = EmergencyBeacon(
+            id = "VICTIM-FRESH",
+            senderPeerID = "2233445566778899",
+            senderNickname = "FreshBob",
+            severity = EmergencySeverity.CRITICAL_MEDICAL,
+            latitude = 18.5204,
+            longitude = 73.8567,
+            batteryPercent = 12,
+            timestamp = now - 120_000L
+        )
+        val expiredVictim = EmergencyBeacon(
+            id = "VICTIM-OLD",
+            senderPeerID = "3344556677889900",
+            senderNickname = "OldVictim",
+            severity = EmergencySeverity.CRITICAL_MEDICAL,
+            timestamp = now - EmergencyPersistence.EXPIRY_WINDOW_MS - 10_000L
+        )
+        val ack = EmergencyAck(
+            beaconId = "VICTIM-FRESH",
+            responderPeerID = responderPeerID,
+            responderNickname = "MedicDan",
+            targetVictimPeerID = "2233445566778899"
+        )
+
+        val json = EmergencyPersistence.serializeState(
+            myActiveSos = mySos,
+            activeBeacons = listOf(freshVictim, expiredVictim),
+            responders = mapOf("VICTIM-FRESH" to listOf(ack), "VICTIM-OLD" to listOf(ack)),
+            respondedBeaconIds = setOf("VICTIM-FRESH", "VICTIM-OLD")
+        )
+
+        val restored = EmergencyPersistence.deserializeState(json, nowMs = now)
+        assertNotNull(restored.myActiveSos)
+        assertEquals("MY-SOS-1", restored.myActiveSos!!.id)
+        assertArrayEquals(pubKey, restored.myActiveSos!!.signerPublicKey)
+        assertEquals(listOf("VICTIM-FRESH"), restored.activeBeacons.map { it.id })
+        assertTrue(restored.responders.containsKey("VICTIM-FRESH"))
+        assertFalse(restored.responders.containsKey("VICTIM-OLD"))
+        assertEquals(setOf("VICTIM-FRESH"), restored.respondedBeaconIds)
+    }
+
+    @Test
+    fun `test triage csv exporter escapes quotes commas and sorts by priority`() {
+        val lowUrgency = EmergencyBeacon(
+            id = "B-SUP",
+            senderPeerID = "p1",
+            senderNickname = "Charlie",
+            severity = EmergencySeverity.SUPPLIES_WATER,
+            batteryPercent = 55,
+            timestamp = 1700000000000L,
+            note = "Need water"
+        )
+        val critical = EmergencyBeacon(
+            id = "B-CRIT",
+            senderPeerID = "p2",
+            senderNickname = "Alice",
+            severity = EmergencySeverity.CRITICAL_MEDICAL,
+            latitude = 12.971598,
+            longitude = 77.594562,
+            accuracyMeters = 10.0f,
+            batteryPercent = 9,
+            timestamp = 1700000005000L,
+            note = "Floor 2, Room \"B\", severe trauma"
+        )
+
+        val csv = TriageCsvExporter.buildCsv(
+            beacons = listOf(lowUrgency, critical),
+            responders = mapOf(
+                "B-SUP" to listOf(
+                    EmergencyAck(
+                        beaconId = "B-SUP",
+                        responderPeerID = responderPeerID,
+                        responderNickname = "MedicDan"
+                    )
+                )
+            )
+        )
+
+        val lines = csv.trim().lines()
+        assertEquals(3, lines.size)
+        assertTrue(lines[0].startsWith("BeaconID,VictimNickname,PeerID,Severity,Status"))
+        // Critical unclaimed comes first, note with commas and quotes properly RFC-4180 escaped
+        assertTrue(lines[1].startsWith("B-CRIT,Alice,p2,Critical Medical,UNCLAIMED"))
+        assertTrue(lines[1].contains("\"Floor 2, Room \"\"B\"\", severe trauma\""))
+        assertTrue(lines[2].startsWith("B-SUP,Charlie,p1,Supplies / Safe,CLAIMED,MedicDan"))
+    }
 }

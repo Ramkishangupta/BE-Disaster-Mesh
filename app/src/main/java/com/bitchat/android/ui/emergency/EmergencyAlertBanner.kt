@@ -35,6 +35,7 @@ import java.util.*
 fun EmergencyAlertBanner(
     viewModel: ChatViewModel,
     onOpenSosDialog: () -> Unit,
+    onOpenTriageDashboard: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val emergencyManager = viewModel.emergencyManager
@@ -131,8 +132,40 @@ fun EmergencyAlertBanner(
             }
         }
 
-        // 2. Incoming Distress Beacons Sorted by Triage Priority
-        sortedBeacons.forEach { beacon ->
+        // 2. Incoming Distress Beacons Sorted by Triage Priority (show top 2 inline, full queue in sheet)
+        if (sortedBeacons.isNotEmpty()) {
+            Surface(
+                color = Color(0x2233B5E5),
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, Color(0xFF33B5E5).copy(alpha = 0.5f)),
+                onClick = onOpenTriageDashboard,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val unclaimedCount = sortedBeacons.count { responders[it.id].isNullOrEmpty() }
+                    Text(
+                        text = "📋 Triage Queue: ${sortedBeacons.size} active ($unclaimedCount unclaimed)",
+                        color = Color(0xFF33B5E5),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Open Queue & Export →",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        sortedBeacons.take(2).forEach { beacon ->
             val ackList = responders[beacon.id] ?: emptyList()
             val hasResponded = respondedBeaconIds.contains(beacon.id)
             val peerRssi = peerRssiMap[beacon.senderPeerID]

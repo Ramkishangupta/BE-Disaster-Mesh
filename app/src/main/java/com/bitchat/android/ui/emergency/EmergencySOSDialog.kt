@@ -1,7 +1,6 @@
 package com.bitchat.android.ui.emergency
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,29 +20,39 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.bitchat.android.features.emergency.EmergencyManager
 import com.bitchat.android.features.emergency.EmergencySeverity
+import com.bitchat.android.features.emergency.SosPhysicalAlertEngine
 import com.bitchat.android.geohash.SystemLocationProvider
 import com.bitchat.android.ui.ChatViewModel
 
 /**
- * Emergency SOS Dialog for broadcasting offline disaster beacons or
- * viewing/cancelling ongoing distress alerts.
+ * Emergency SOS Dialog for broadcasting offline disaster beacons, toggling physical
+ * localization aids (Morse Torch Strobe / 3.5 kHz Rescue Whistle), or jumping to the
+ * Triage Queue dashboard.
  */
 @Composable
 fun EmergencySOSDialog(
     viewModel: ChatViewModel,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenTriageDashboard: () -> Unit = {}
 ) {
     val emergencyManager = viewModel.emergencyManager
     val myActiveSos by emergencyManager.myActiveSos.collectAsStateWithLifecycle()
+    val activeBeacons by emergencyManager.activeBeacons.collectAsStateWithLifecycle()
     val responders by emergencyManager.responders.collectAsStateWithLifecycle()
+    val isTorchActive by SosPhysicalAlertEngine.isTorchActive.collectAsStateWithLifecycle()
+    val isWhistleActive by SosPhysicalAlertEngine.isWhistleActive.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     var selectedSeverity by remember { mutableStateOf(EmergencySeverity.CRITICAL_MEDICAL) }
     var noteText by remember { mutableStateOf("") }
     var locationInfo by remember { mutableStateOf<android.location.Location?>(null) }
     val batteryPct = remember { emergencyManager.getBatteryPercentage(context) }
+    val torchSupported = remember { SosPhysicalAlertEngine.isTorchSupported(context) }
+
+    // Battery guard: physical LED/audio switches default OFF (<15% always warns manually)
+    var enableTorch by remember { mutableStateOf(false) }
+    var enableWhistle by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val locationProvider = SystemLocationProvider(context)
@@ -121,7 +130,7 @@ fun EmergencySOSDialog(
                             Icon(
                                 imageVector = Icons.Filled.BatteryChargingFull,
                                 contentDescription = null,
-                                tint = if (batteryPct <= 20) Color(0xFFFF4444) else Color(0xFF00C851),
+                                tint = if (batteryPct in 0..20) Color(0xFFFF4444) else Color(0xFF00C851),
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -178,7 +187,7 @@ fun EmergencySOSDialog(
                                 .padding(14.dp)
                         ) {
                             Text(
-                                text = "🚨 DISTRESS BEACON ACTIVE",
+                                text = "🚨 DISTRESS BEACON ACTIVE (#${currentSos.sequenceNumber})",
                                 color = Color(0xFFFF4444),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp
@@ -199,7 +208,7 @@ fun EmergencySOSDialog(
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = if (ackList.isEmpty()) {
-                                    "Pinging mesh network... No responders yet."
+                                    "Pinging mesh network (High-TX)... No responders yet."
                                 } else {
                                     "✓ ${ackList.size} responder(s) acknowledged:\n" +
                                             ackList.joinToString("\n") { "• @${it.responderNickname} (${it.message})" }
@@ -211,7 +220,31 @@ fun EmergencySOSDialog(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Live Physical Alert Controls while SOS is active
+                    if (torchSupported) {
+                        PhysicalAlertToggleRow(
+                            title = "🔦 Flashlight SOS Strobe (... --- ...)",
+                            subtitle = "Visual localization in darkness/smoke",
+                            checked = isTorchActive,
+                            onCheckedChange = { on ->
+                                if (on) SosPhysicalAlertEngine.startTorchStrobe(context)
+                                else SosPhysicalAlertEngine.stopTorchStrobe(context)
+                            }
+                        )
+                    }
+                    PhysicalAlertToggleRow(
+                        title = "🔊 Audible Rescue Whistle (3.5 kHz)",
+                        subtitle = "Dual-chirp tone every 8s for nearby teams",
+                        checked = isWhistleActive,
+                        onCheckedChange = { on ->
+                            if (on) SosPhysicalAlertEngine.startRescueWhistle()
+                            else SosPhysicalAlertEngine.stopRescueWhistle()
+                        }
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     Button(
                         onClick = {
@@ -235,7 +268,7 @@ fun EmergencySOSDialog(
                 } else {
                     // USER CAN TRIGGER A NEW SOS
                     Text(
-                        text = "Select Triage Severity:",
+                        text = "Select Emergency Type:",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.fillMaxWidth()
@@ -310,12 +343,45 @@ fun EmergencySOSDialog(
                         shape = RoundedCornerShape(8.dp)
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Physical Localization Aids (Optional, default OFF to protect battery)
+                    if (batteryPct in 0..14) {
+                        Text(
+                            text = "⚠️ Low battery ($batteryPct%): LED strobe uses extra power (kept OFF by default)",
+                            color = Color(0xFFFFBB33),
+                            fontSize = 10.sp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+
+                    if (torchSupported) {
+                        PhysicalAlertToggleRow(
+                            title = "🔦 Flashlight SOS Strobe (... --- ...)",
+                            subtitle = "Blinks camera LED in Morse code",
+                            checked = enableTorch,
+                            onCheckedChange = { enableTorch = it }
+                        )
+                    }
+                    PhysicalAlertToggleRow(
+                        title = "🔊 Audible Rescue Whistle (3.5 kHz)",
+                        subtitle = "Plays rescue chirp every 8 seconds",
+                        checked = enableWhistle,
+                        onCheckedChange = { enableWhistle = it }
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     // Broadcast Button
                     Button(
                         onClick = {
-                            viewModel.broadcastSos(selectedSeverity, noteText)
+                            viewModel.broadcastSos(
+                                severity = selectedSeverity,
+                                note = noteText,
+                                enableTorchStrobe = enableTorch,
+                                enableRescueWhistle = enableWhistle
+                            )
                             onDismiss()
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF4444)),
@@ -340,8 +406,62 @@ fun EmergencySOSDialog(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Quick shortcut to Dedicated Triage Dashboard
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenTriageDashboard()
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ListAlt,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Open Triage Queue (${activeBeacons.size})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }
 }
 
+@Composable
+private fun PhysicalAlertToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = subtitle,
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}

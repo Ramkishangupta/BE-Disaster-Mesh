@@ -20,8 +20,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Manages disaster SOS beacons, active distress states, telemetry gathering,
- * periodic mesh re-broadcasting with sequence tracking, triage priority sorting,
- * and broadcast responder de-confliction.
+ * crash-safe persistence, periodic mesh re-broadcasting, physical torch/whistle alerts,
+ * triage priority sorting, and responder acknowledgments.
  */
 class EmergencyManager private constructor() {
 
@@ -46,6 +46,8 @@ class EmergencyManager private constructor() {
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var periodicBroadcastJob: Job? = null
+    @Volatile
+    private var initialized = false
 
     private val _activeBeacons = MutableStateFlow<List<EmergencyBeacon>>(emptyList())
     val activeBeacons: StateFlow<List<EmergencyBeacon>> = _activeBeacons.asStateFlow()
@@ -64,8 +66,48 @@ class EmergencyManager private constructor() {
     private val alertedBeaconIds = ConcurrentHashMap.newKeySet<String>()
 
     /**
+     * Restore persisted SOS & triage records on app startup.
+     */
+    @Synchronized
+    fun initialize(context: Context) {
+        if (initialized) return
+        initialized = true
+        val restored = EmergencyPersistence.loadState(context)
+        _myActiveSos.value = restored.myActiveSos
+        _responders.value = restored.responders
+        _respondedBeaconIds.value = restored.respondedBeaconIds
+        _activeBeacons.value = restored.activeBeacons
+
+        restored.activeBeacons.forEach { b ->
+            highestSeqByBeacon["${b.senderPeerID}:${b.id}"] = b.sequenceNumber
+            alertedBeaconIds.add(b.id)
+        }
+        Log.i(
+            TAG,
+            "Restored emergency state: myActiveSos=${restored.myActiveSos != null}, activeBeacons=${restored.activeBeacons.size}"
+        )
+    }
+
+    /**
+     * If an active SOS survived an app kill/restart, automatically resume mesh broadcasting
+     * and SOS Power Override once BluetoothMeshService is available.
+     */
+    fun resumeActiveSosIfNeeded(context: Context, meshService: BluetoothMeshService?) {
+        initialize(context)
+        val active = _myActiveSos.value ?: return
+        if (!active.active || meshService == null) return
+        if (periodicBroadcastJob?.isActive == true) return
+
+        Log.w(TAG, "🔄 Resuming persisted active SOS broadcast: ${active.id} (seq=${active.sequenceNumber})")
+        meshService.setSosEmergencyActive(true)
+        meshService.broadcastEmergencyBeacon(active)
+        startPeriodicRebroadcast(context.applicationContext, meshService)
+    }
+
+    /**
      * Broadcast an emergency distress beacon across the Bluetooth LE mesh.
-     * Activates SOS Power Override and refreshes telemetry periodically every 20s.
+     * Activates SOS Power Override, optional physical alerts (Morse Torch / 3.5 kHz Whistle),
+     * and refreshes telemetry periodically every 20s.
      */
     fun broadcastSos(
         context: Context,
@@ -73,14 +115,29 @@ class EmergencyManager private constructor() {
         myNickname: String,
         severity: EmergencySeverity,
         note: String,
+        enableTorchStrobe: Boolean = false,
+        enableRescueWhistle: Boolean = false,
         onComplete: (EmergencyBeacon) -> Unit = {}
     ) {
+        initialize(context)
+        val appContext = context.applicationContext
         val myPeerID = meshService?.myPeerID ?: "unknown"
-        val batteryPct = getBatteryPercentage(context)
-        val locationProvider = SystemLocationProvider(context)
+        val batteryPct = getBatteryPercentage(appContext)
+        val locationProvider = SystemLocationProvider(appContext)
 
         // Enable SOS power override immediately so dying phones don't shrink RF range
         meshService?.setSosEmergencyActive(true)
+
+        if (enableTorchStrobe) {
+            SosPhysicalAlertEngine.startTorchStrobe(appContext)
+        } else {
+            SosPhysicalAlertEngine.stopTorchStrobe(appContext)
+        }
+        if (enableRescueWhistle) {
+            SosPhysicalAlertEngine.startRescueWhistle()
+        } else {
+            SosPhysicalAlertEngine.stopRescueWhistle()
+        }
 
         locationProvider.getLastKnownLocation { location ->
             val now = System.currentTimeMillis()
@@ -101,52 +158,65 @@ class EmergencyManager private constructor() {
             )
 
             _myActiveSos.value = beacon
+            persistState(appContext)
             Log.i(TAG, "🚨 Broadcasting SOS Beacon #1: severity=${severity.title}, battery=$batteryPct%, loc=${location?.latitude},${location?.longitude}, age=${fixAgeSec}s")
 
             meshService?.broadcastEmergencyBeacon(beacon)
-
-            // Periodic rebroadcast with live battery, GPS refresh, and incremented sequence number
-            periodicBroadcastJob?.cancel()
-            periodicBroadcastJob = scope.launch {
-                while (isActive && _myActiveSos.value?.active == true) {
-                    delay(REBROADCAST_INTERVAL_MS)
-                    val currentSos = _myActiveSos.value ?: break
-                    if (!currentSos.active) break
-
-                    locationProvider.getLastKnownLocation { refreshedLoc ->
-                        val activeNow = _myActiveSos.value ?: return@getLastKnownLocation
-                        if (!activeNow.active) return@getLastKnownLocation
-
-                        val cycleNow = System.currentTimeMillis()
-                        val updatedBeacon = activeNow.copy(
-                            latitude = refreshedLoc?.latitude ?: activeNow.latitude,
-                            longitude = refreshedLoc?.longitude ?: activeNow.longitude,
-                            accuracyMeters = refreshedLoc?.accuracy ?: activeNow.accuracyMeters,
-                            batteryPercent = getBatteryPercentage(context),
-                            timestamp = cycleNow,
-                            sequenceNumber = activeNow.sequenceNumber + 1,
-                            fixAgeSeconds = computeFixAgeSeconds(refreshedLoc, cycleNow)
-                        )
-                        _myActiveSos.value = updatedBeacon
-                        Log.d(TAG, "Re-broadcasting SOS beacon seq=${updatedBeacon.sequenceNumber}, batt=${updatedBeacon.batteryPercent}%")
-                        meshService?.broadcastEmergencyBeacon(updatedBeacon)
-                    }
-                }
-            }
+            startPeriodicRebroadcast(appContext, meshService)
 
             // Trigger immediate local SOS Morse vibration pattern
-            triggerVibration(context, SOS_VIBRATION_PATTERN)
+            triggerVibration(appContext, SOS_VIBRATION_PATTERN)
             onComplete(beacon)
         }
     }
 
+    private fun startPeriodicRebroadcast(appContext: Context, meshService: BluetoothMeshService?) {
+        val locationProvider = SystemLocationProvider(appContext)
+        periodicBroadcastJob?.cancel()
+        periodicBroadcastJob = scope.launch {
+            while (isActive && _myActiveSos.value?.active == true) {
+                delay(REBROADCAST_INTERVAL_MS)
+                val currentSos = _myActiveSos.value ?: break
+                if (!currentSos.active) break
+
+                locationProvider.getLastKnownLocation { refreshedLoc ->
+                    val activeNow = _myActiveSos.value ?: return@getLastKnownLocation
+                    if (!activeNow.active) return@getLastKnownLocation
+
+                    val cycleNow = System.currentTimeMillis()
+                    val updatedBeacon = activeNow.copy(
+                        latitude = refreshedLoc?.latitude ?: activeNow.latitude,
+                        longitude = refreshedLoc?.longitude ?: activeNow.longitude,
+                        accuracyMeters = refreshedLoc?.accuracy ?: activeNow.accuracyMeters,
+                        batteryPercent = getBatteryPercentage(appContext),
+                        timestamp = cycleNow,
+                        sequenceNumber = activeNow.sequenceNumber + 1,
+                        fixAgeSeconds = computeFixAgeSeconds(refreshedLoc, cycleNow)
+                    )
+                    _myActiveSos.value = updatedBeacon
+                    persistState(appContext)
+                    Log.d(TAG, "Re-broadcasting SOS beacon seq=${updatedBeacon.sequenceNumber}, batt=${updatedBeacon.batteryPercent}%")
+                    meshService?.broadcastEmergencyBeacon(updatedBeacon)
+                }
+            }
+        }
+    }
+
     /**
-     * Cancel an active emergency distress broadcast (mark "I am Safe").
+     * Cancel an active emergency distress broadcast (mark "I am Safe") and stop physical alerts.
      */
     fun cancelSos(context: Context, meshService: BluetoothMeshService?, myNickname: String) {
-        val current = _myActiveSos.value ?: return
+        val appContext = context.applicationContext
+        val current = _myActiveSos.value
         periodicBroadcastJob?.cancel()
         periodicBroadcastJob = null
+        SosPhysicalAlertEngine.stopAll(appContext)
+        meshService?.setSosEmergencyActive(false)
+
+        if (current == null) {
+            persistState(appContext)
+            return
+        }
 
         val cancelBeacon = current.copy(
             active = false,
@@ -156,9 +226,25 @@ class EmergencyManager private constructor() {
         )
 
         _myActiveSos.value = null
-        meshService?.setSosEmergencyActive(false)
+        persistState(appContext)
         meshService?.broadcastEmergencyBeacon(cancelBeacon)
         Log.i(TAG, "✅ Emergency beacon cancelled: ${cancelBeacon.id} (seq=${cancelBeacon.sequenceNumber})")
+    }
+
+    /**
+     * Clear all emergency data (used on panic wipe).
+     */
+    fun clearAllData(context: Context) {
+        periodicBroadcastJob?.cancel()
+        periodicBroadcastJob = null
+        SosPhysicalAlertEngine.stopAll(context)
+        _myActiveSos.value = null
+        _activeBeacons.value = emptyList()
+        _responders.value = emptyMap()
+        _respondedBeaconIds.value = emptySet()
+        highestSeqByBeacon.clear()
+        alertedBeaconIds.clear()
+        EmergencyPersistence.clearState(context)
     }
 
     /**
@@ -171,8 +257,9 @@ class EmergencyManager private constructor() {
         myNickname: String,
         message: String = "Help is on the way!"
     ) {
+        val appContext = context.applicationContext
         val myPeerID = meshService?.myPeerID ?: return
-        val locationProvider = SystemLocationProvider(context)
+        val locationProvider = SystemLocationProvider(appContext)
 
         locationProvider.getLastKnownLocation { location ->
             val ack = EmergencyAck(
@@ -201,6 +288,7 @@ class EmergencyManager private constructor() {
                 _responders.value = map
                 _activeBeacons.value = EmergencyBeacon.sortByTriagePriority(_activeBeacons.value, map)
             }
+            persistState(appContext)
 
             Log.i(TAG, "🤝 Responded to beacon ${beacon.id} sent by ${beacon.senderNickname}")
         }
@@ -212,6 +300,7 @@ class EmergencyManager private constructor() {
      * and false for periodic telemetry updates / stale replays / resolutions.
      */
     fun handleIncomingBeacon(context: Context, beacon: EmergencyBeacon, myPeerID: String): Boolean {
+        initialize(context)
         if (beacon.senderPeerID == myPeerID) return false
 
         val dedupKey = "${beacon.senderPeerID}:${beacon.id}"
@@ -226,6 +315,7 @@ class EmergencyManager private constructor() {
         if (!beacon.active) {
             _activeBeacons.value = _activeBeacons.value.filter { it.id != beacon.id }
             alertedBeaconIds.remove(beacon.id)
+            persistState(context)
             Log.i(TAG, "🟢 Emergency resolved for ${beacon.senderNickname}")
             return false
         }
@@ -234,6 +324,7 @@ class EmergencyManager private constructor() {
         val currentList = _activeBeacons.value.filter { it.id != beacon.id }.toMutableList()
         currentList.add(beacon)
         _activeBeacons.value = EmergencyBeacon.sortByTriagePriority(currentList, _responders.value)
+        persistState(context)
 
         val isFirstSighting = alertedBeaconIds.add(beacon.id)
         if (isFirstSighting) {
@@ -249,7 +340,7 @@ class EmergencyManager private constructor() {
      * Ingest incoming broadcast responder acknowledgment (updates responder de-confliction & victim feedback).
      */
     fun handleIncomingAck(context: Context, ack: EmergencyAck, myPeerID: String = "") {
-        // Ignore echoed self-ACKs if already added locally
+        initialize(context)
         val map = _responders.value.toMutableMap()
         val list = map[ack.beaconId]?.toMutableList() ?: mutableListOf()
         if (list.none { it.responderPeerID == ack.responderPeerID }) {
@@ -259,6 +350,7 @@ class EmergencyManager private constructor() {
 
             // Re-sort active triage queue so claimed victims move below unclaimed ones of same severity
             _activeBeacons.value = EmergencyBeacon.sortByTriagePriority(_activeBeacons.value, map)
+            persistState(context)
 
             Log.i(TAG, "✅ Responder ${ack.responderNickname} claimed beacon ${ack.beaconId}")
 
@@ -269,6 +361,16 @@ class EmergencyManager private constructor() {
                 triggerVibration(context, ACK_VIBRATION_PATTERN)
             }
         }
+    }
+
+    private fun persistState(context: Context) {
+        EmergencyPersistence.saveState(
+            context = context,
+            myActiveSos = _myActiveSos.value,
+            activeBeacons = _activeBeacons.value,
+            responders = _responders.value,
+            respondedBeaconIds = _respondedBeaconIds.value
+        )
     }
 
     private fun computeFixAgeSeconds(location: Location?, nowMs: Long): Int {

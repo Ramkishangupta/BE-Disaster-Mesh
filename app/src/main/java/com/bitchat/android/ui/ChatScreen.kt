@@ -56,6 +56,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
     val mentionSuggestions by viewModel.mentionSuggestions.collectAsStateWithLifecycle()
     val showAppInfo by viewModel.showAppInfo.collectAsStateWithLifecycle()
     val showMeshPeerListSheet by viewModel.showMeshPeerList.collectAsStateWithLifecycle()
+    val showTriageDashboard by viewModel.showTriageDashboard.collectAsStateWithLifecycle()
     val privateChatSheetPeer by viewModel.privateChatSheetPeer.collectAsStateWithLifecycle()
     val showVerificationSheet by viewModel.showVerificationSheet.collectAsStateWithLifecycle()
     val showSecurityVerificationSheet by viewModel.showSecurityVerificationSheet.collectAsStateWithLifecycle()
@@ -132,7 +133,8 @@ fun ChatScreen(viewModel: ChatViewModel) {
 
             com.bitchat.android.ui.emergency.EmergencyAlertBanner(
                 viewModel = viewModel,
-                onOpenSosDialog = { showSosDialog = true }
+                onOpenSosDialog = { showSosDialog = true },
+                onOpenTriageDashboard = { viewModel.showTriageDashboard() }
             )
 
             // Messages area - takes up available space, will compress when keyboard appears
@@ -304,7 +306,8 @@ fun ChatScreen(viewModel: ChatViewModel) {
     if (showSosDialog) {
         com.bitchat.android.ui.emergency.EmergencySOSDialog(
             viewModel = viewModel,
-            onDismiss = { showSosDialog = false }
+            onDismiss = { showSosDialog = false },
+            onOpenTriageDashboard = { viewModel.showTriageDashboard() }
         )
     }
 
@@ -356,6 +359,8 @@ fun ChatScreen(viewModel: ChatViewModel) {
         onSecurityVerificationSheetDismiss = viewModel::hideSecurityVerificationSheet,
         showMeshPeerListSheet = showMeshPeerListSheet,
         onMeshPeerListDismiss = viewModel::hideMeshPeerList,
+        showTriageDashboard = showTriageDashboard,
+        onTriageDashboardDismiss = viewModel::hideTriageDashboard,
     )
 }
 
@@ -503,6 +508,8 @@ private fun ChatDialogs(
     onSecurityVerificationSheetDismiss: () -> Unit,
     showMeshPeerListSheet: Boolean,
     onMeshPeerListDismiss: () -> Unit,
+    showTriageDashboard: Boolean,
+    onTriageDashboardDismiss: () -> Unit,
 ) {
     val privateChatSheetPeer by viewModel.privateChatSheetPeer.collectAsStateWithLifecycle()
 
@@ -568,6 +575,14 @@ private fun ChatDialogs(
                 onMeshPeerListDismiss()
                 viewModel.showVerificationSheet(fromSidebar = true)
             }
+        )
+    }
+
+    if (showTriageDashboard) {
+        com.bitchat.android.ui.emergency.TriageDashboardSheet(
+            isPresented = showTriageDashboard,
+            onDismiss = onTriageDashboardDismiss,
+            viewModel = viewModel
         )
     }
 
