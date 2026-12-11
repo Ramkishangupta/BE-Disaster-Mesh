@@ -176,7 +176,6 @@ class ChatViewModel(
     val peerDirect: StateFlow<Map<String, Boolean>> = state.peerDirect
     val showAppInfo: StateFlow<Boolean> = state.showAppInfo
     val showMeshPeerList: StateFlow<Boolean> = state.showMeshPeerList
-    val showMeshSimulator: StateFlow<Boolean> = state.showMeshSimulator
     val privateChatSheetPeer: StateFlow<String?> = state.privateChatSheetPeer
     val showVerificationSheet: StateFlow<Boolean> = state.showVerificationSheet
     val showSecurityVerificationSheet: StateFlow<Boolean> = state.showSecurityVerificationSheet
@@ -809,14 +808,6 @@ class ChatViewModel(
 
     fun hideMeshPeerList() {
         state.setShowMeshPeerList(false)
-    }
-
-    fun showMeshSimulator() {
-        state.setShowMeshSimulator(true)
-    }
-
-    fun hideMeshSimulator() {
-        state.setShowMeshSimulator(false)
     }
 
     fun showPrivateChatSheet(peerID: String) {

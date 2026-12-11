@@ -233,12 +233,12 @@ class MeshDelegateHandler(
 
     override fun didReceiveEmergencyBeacon(beacon: com.bitchat.android.features.emergency.EmergencyBeacon) {
         coroutineScope.launch {
-            com.bitchat.android.features.emergency.EmergencyManager.shared.handleIncomingBeacon(
+            val isFirstSighting = com.bitchat.android.features.emergency.EmergencyManager.shared.handleIncomingBeacon(
                 context = getMeshService().context,
                 beacon = beacon,
                 myPeerID = getMyPeerID()
             )
-            if (beacon.active) {
+            if (isFirstSighting && beacon.active) {
                 try {
                     notificationManager.showEmergencyNotification(beacon)
                 } catch (_: Exception) {}
@@ -250,7 +250,8 @@ class MeshDelegateHandler(
         coroutineScope.launch {
             com.bitchat.android.features.emergency.EmergencyManager.shared.handleIncomingAck(
                 context = getMeshService().context,
-                ack = ack
+                ack = ack,
+                myPeerID = getMyPeerID()
             )
         }
     }

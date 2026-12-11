@@ -237,11 +237,14 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
      */
     private fun verifyPacketSignature(packet: BitchatPacket, peerID: String): Boolean {
         try {
-            // only verify ANNOUNCE, MESSAGE, and FILE_TRANSFER
-            if (MessageType.fromValue(packet.type) !in setOf(
+            val msgType = MessageType.fromValue(packet.type)
+            // Verify ANNOUNCE, MESSAGE, FILE_TRANSFER, and disaster SOS/ACK packets
+            if (msgType !in setOf(
                     MessageType.ANNOUNCE,
                     MessageType.MESSAGE,
-                    MessageType.FILE_TRANSFER
+                    MessageType.FILE_TRANSFER,
+                    MessageType.EMERGENCY_BEACON,
+                    MessageType.EMERGENCY_ACK
                 )) {
                 return true
             }
@@ -251,17 +254,22 @@ class SecurityManager(private val encryptionService: EncryptionService, private 
                 return false
             }
             
-            // 2. Get Signing Public Key
+            // 2. Get Signing Public Key (extract embedded key for zero-handshake ANNOUNCE/SOS/ACK)
             var signingPublicKey: ByteArray? = null
             
-            if (MessageType.fromValue(packet.type) == MessageType.ANNOUNCE) {
-                // Special Case: ANNOUNCE packets carry their own signing key
+            if (msgType == MessageType.ANNOUNCE) {
                 try {
                     val announcement = com.bitchat.android.model.IdentityAnnouncement.decode(packet.payload)
                     signingPublicKey = announcement?.signingPublicKey
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to decode announcement for key extraction: ${e.message}")
                 }
+            } else if (msgType == MessageType.EMERGENCY_BEACON) {
+                val beacon = com.bitchat.android.features.emergency.EmergencyBeacon.decode(packet.payload, peerID)
+                signingPublicKey = beacon?.signerPublicKey ?: delegate?.getPeerInfo(peerID)?.signingPublicKey
+            } else if (msgType == MessageType.EMERGENCY_ACK) {
+                val ack = com.bitchat.android.features.emergency.EmergencyAck.decode(packet.payload, peerID)
+                signingPublicKey = ack?.signerPublicKey ?: delegate?.getPeerInfo(peerID)?.signingPublicKey
             } else {
                 // Standard Case: Get key from known peer info
                 val peerInfo = delegate?.getPeerInfo(peerID)

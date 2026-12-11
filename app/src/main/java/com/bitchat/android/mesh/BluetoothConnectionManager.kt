@@ -371,6 +371,10 @@ class BluetoothConnectionManager(
      * Get connected device count
      */
     fun getConnectedDeviceCount(): Int = connectionTracker.getConnectedDeviceCount()
+
+    fun setSosEmergencyMode(active: Boolean) {
+        powerManager.setSosEmergencyMode(active)
+    }
     
     /**
      * Get debug information including power management

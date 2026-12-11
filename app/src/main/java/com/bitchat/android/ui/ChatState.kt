@@ -122,9 +122,6 @@ class ChatState(
     private val _showMeshPeerList = MutableStateFlow(false)
     val showMeshPeerList: StateFlow<Boolean> = _showMeshPeerList.asStateFlow()
 
-    private val _showMeshSimulator = MutableStateFlow(false)
-    val showMeshSimulator: StateFlow<Boolean> = _showMeshSimulator.asStateFlow()
-
     private val _privateChatSheetPeer = MutableStateFlow<String?>(null)
     val privateChatSheetPeer: StateFlow<String?> = _privateChatSheetPeer.asStateFlow()
 
@@ -343,10 +340,6 @@ class ChatState(
 
     fun setShowMeshPeerList(show: Boolean) {
         _showMeshPeerList.value = show
-    }
-
-    fun setShowMeshSimulator(show: Boolean) {
-        _showMeshSimulator.value = show
     }
 
     fun setPrivateChatSheetPeer(peerID: String?) {

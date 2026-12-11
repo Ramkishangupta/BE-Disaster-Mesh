@@ -24,7 +24,6 @@ class CommandProcessor(
         CommandSuggestion("/m", listOf("/msg"), "<nickname> [message]", "send private message"),
         CommandSuggestion("/slap", emptyList(), "<nickname>", "slap someone with a trout"),
         CommandSuggestion("/sos", emptyList(), "[medical|trapped|hazard|supplies|cancel] [note]", "broadcast offline disaster SOS beacon"),
-        CommandSuggestion("/simulate", listOf("/sim"), null, "open interactive real-time mesh simulation lab"),
         CommandSuggestion("/unblock", emptyList(), "<nickname>", "unblock a peer"),
         CommandSuggestion("/w", emptyList(), null, "see who's online")
     )
@@ -48,7 +47,6 @@ class CommandProcessor(
             "/slap" -> handleActionCommand(parts, "slaps", "around a bit with a large trout 🐟", meshService, myPeerID, onSendMessage)
             "/channels" -> handleChannelsCommand()
             "/sos" -> handleSosCommand(parts, viewModel)
-            "/simulate", "/sim" -> handleSimulateCommand(viewModel)
             else -> handleUnknownCommand(cmd)
         }
         
@@ -361,19 +359,6 @@ class CommandProcessor(
         messageManager.addMessage(systemMessage)
     }
     
-    private fun handleSimulateCommand(viewModel: ChatViewModel?) {
-        if (viewModel != null) {
-            viewModel.showMeshSimulator()
-            val systemMessage = BitchatMessage(
-                sender = "system",
-                content = "🌐 Opening Real-Time Mesh & Disaster Simulation Lab...",
-                timestamp = Date(),
-                isRelay = false
-            )
-            messageManager.addMessage(systemMessage)
-        }
-    }
-
     private fun handleSosCommand(parts: List<String>, viewModel: ChatViewModel?) {
         if (viewModel == null) return
 

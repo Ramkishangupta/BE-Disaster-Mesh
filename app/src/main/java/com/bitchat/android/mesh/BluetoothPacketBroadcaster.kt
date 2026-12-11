@@ -20,7 +20,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Job
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.coroutines.channels.actor
 
 /**
  * Handles packet broadcasting to connected devices using actor pattern for serialization
@@ -119,18 +118,33 @@ class BluetoothPacketBroadcaster(
     private val broadcasterScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val transferJobs = ConcurrentHashMap<String, Job>()
     
-    // SERIALIZATION: Actor to serialize all broadcast operations
-    @OptIn(kotlinx.coroutines.ObsoleteCoroutinesApi::class)
-    private val broadcasterActor = broadcasterScope.actor<BroadcastRequest>(
-        capacity = Channel.UNLIMITED
-    ) {
-        Log.d(TAG, "🎭 Created packet broadcaster actor")
-        try {
-            for (request in channel) {
-                broadcastSinglePacketInternal(request.routed, request.gattServer, request.characteristic)
+    // 2-Tier Priority Queues: Emergency packets (0x30 SOS / 0x31 ACK) always preempt normal chat/file traffic
+    private val highPriorityQueue = Channel<BroadcastRequest>(Channel.UNLIMITED)
+    private val normalPriorityQueue = Channel<BroadcastRequest>(Channel.UNLIMITED)
+    private val queueSignal = Channel<Unit>(Channel.CONFLATED)
+
+    init {
+        broadcasterScope.launch {
+            Log.d(TAG, "🎭 Created 2-tier priority packet broadcaster")
+            try {
+                while (isActive) {
+                    val highReq = highPriorityQueue.tryReceive().getOrNull()
+                    if (highReq != null) {
+                        broadcastSinglePacketInternal(highReq.routed, highReq.gattServer, highReq.characteristic)
+                        continue
+                    }
+                    val normalReq = normalPriorityQueue.tryReceive().getOrNull()
+                    if (normalReq != null) {
+                        broadcastSinglePacketInternal(normalReq.routed, normalReq.gattServer, normalReq.characteristic)
+                        continue
+                    }
+                    queueSignal.receive()
+                }
+            } catch (_: kotlinx.coroutines.channels.ClosedReceiveChannelException) {
+                Log.d(TAG, "🎭 Priority broadcaster channel closed")
+            } finally {
+                Log.d(TAG, "🎭 Packet broadcaster loop terminated")
             }
-        } finally {
-            Log.d(TAG, "🎭 Packet broadcaster actor terminated")
         }
     }
     
@@ -274,20 +288,28 @@ class BluetoothPacketBroadcaster(
 
     
     /**
-     * Public entry point for broadcasting - submits request to actor for serialization
+     * Public entry point for broadcasting - routes emergency frames into the high-priority queue
      */
     fun broadcastSinglePacket(
         routed: RoutedPacket,
         gattServer: BluetoothGattServer?,
         characteristic: BluetoothGattCharacteristic?
     ) {
-        // Submit broadcast request to actor for serialized processing
-        broadcasterScope.launch {
-            try {
-                broadcasterActor.send(BroadcastRequest(routed, gattServer, characteristic))
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to send broadcast request to actor: ${e.message}")
-                // Fallback to direct processing if actor fails
+        val req = BroadcastRequest(routed, gattServer, characteristic)
+        val isEmergency = routed.packet.type == MessageType.EMERGENCY_BEACON.value ||
+            routed.packet.type == MessageType.EMERGENCY_ACK.value
+
+        val sendResult = if (isEmergency) {
+            highPriorityQueue.trySend(req)
+        } else {
+            normalPriorityQueue.trySend(req)
+        }
+
+        if (sendResult.isSuccess) {
+            queueSignal.trySend(Unit)
+        } else {
+            Log.w(TAG, "Failed to enqueue broadcast request; executing fallback on broadcasterScope")
+            broadcasterScope.launch {
                 broadcastSinglePacketInternal(routed, gattServer, characteristic)
             }
         }
@@ -525,19 +547,21 @@ class BluetoothPacketBroadcaster(
         return buildString {
             appendLine("=== Packet Broadcaster Debug Info ===")
             appendLine("Broadcaster Scope Active: ${broadcasterScope.isActive}")
-            appendLine("Actor Channel Closed: ${broadcasterActor.isClosedForSend}")
+            appendLine("High-Priority Queue Closed: ${highPriorityQueue.isClosedForSend}")
+            appendLine("Normal-Priority Queue Closed: ${normalPriorityQueue.isClosedForSend}")
             appendLine("Connection Scope Active: ${connectionScope.isActive}")
         }
     }
     
     /**
-     * Shutdown the broadcaster actor gracefully
+     * Shutdown the broadcaster queues gracefully
      */
     fun shutdown() {
-        Log.d(TAG, "Shutting down BluetoothPacketBroadcaster actor")
+        Log.d(TAG, "Shutting down BluetoothPacketBroadcaster")
         
-        // Close the actor gracefully
-        broadcasterActor.close()
+        highPriorityQueue.close()
+        normalPriorityQueue.close()
+        queueSignal.close()
         
         // Cancel the broadcaster scope
         broadcasterScope.cancel()

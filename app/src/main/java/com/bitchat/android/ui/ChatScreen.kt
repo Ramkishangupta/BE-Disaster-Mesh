@@ -56,7 +56,6 @@ fun ChatScreen(viewModel: ChatViewModel) {
     val mentionSuggestions by viewModel.mentionSuggestions.collectAsStateWithLifecycle()
     val showAppInfo by viewModel.showAppInfo.collectAsStateWithLifecycle()
     val showMeshPeerListSheet by viewModel.showMeshPeerList.collectAsStateWithLifecycle()
-    val showMeshSimulator by viewModel.showMeshSimulator.collectAsStateWithLifecycle()
     val privateChatSheetPeer by viewModel.privateChatSheetPeer.collectAsStateWithLifecycle()
     val showVerificationSheet by viewModel.showVerificationSheet.collectAsStateWithLifecycle()
     val showSecurityVerificationSheet by viewModel.showSecurityVerificationSheet.collectAsStateWithLifecycle()
@@ -133,8 +132,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
 
             com.bitchat.android.ui.emergency.EmergencyAlertBanner(
                 viewModel = viewModel,
-                onOpenSosDialog = { showSosDialog = true },
-                onOpenSimulator = { viewModel.showMeshSimulator() }
+                onOpenSosDialog = { showSosDialog = true }
             )
 
             // Messages area - takes up available space, will compress when keyboard appears
@@ -260,8 +258,7 @@ fun ChatScreen(viewModel: ChatViewModel) {
             onShowAppInfo = { viewModel.showAppInfo() },
             onPanicClear = { viewModel.panicClearAllData() },
             onLocationChannelsClick = { showLocationChannelsSheet = true }, onSosClick = { showSosDialog = true },
-            onLocationNotesClick = { showLocationNotesSheet = true },
-            onSimulatorClick = { viewModel.showMeshSimulator() }
+            onLocationNotesClick = { showLocationNotesSheet = true }
         )
 
         // Divider under header - positioned after status bar + header height
@@ -359,8 +356,6 @@ fun ChatScreen(viewModel: ChatViewModel) {
         onSecurityVerificationSheetDismiss = viewModel::hideSecurityVerificationSheet,
         showMeshPeerListSheet = showMeshPeerListSheet,
         onMeshPeerListDismiss = viewModel::hideMeshPeerList,
-        showMeshSimulator = showMeshSimulator,
-        onMeshSimulatorDismiss = viewModel::hideMeshSimulator,
     )
 }
 
@@ -437,8 +432,7 @@ private fun ChatFloatingHeader(
     onShowAppInfo: () -> Unit,
     onPanicClear: () -> Unit,
     onLocationChannelsClick: () -> Unit, onSosClick: () -> Unit = {},
-    onLocationNotesClick: () -> Unit,
-    onSimulatorClick: () -> Unit = {}
+    onLocationNotesClick: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val locationManager = remember { com.bitchat.android.geohash.LocationChannelManager.getInstance(context) }
@@ -468,7 +462,6 @@ private fun ChatFloatingHeader(
                     onShowAppInfo = onShowAppInfo,
                     onLocationChannelsClick = onLocationChannelsClick,
                     onSosClick = onSosClick,
-                    onSimulatorClick = onSimulatorClick,
                     onLocationNotesClick = {
                         // Ensure location is loaded before showing sheet
                         locationManager.refreshChannels()
@@ -510,8 +503,6 @@ private fun ChatDialogs(
     onSecurityVerificationSheetDismiss: () -> Unit,
     showMeshPeerListSheet: Boolean,
     onMeshPeerListDismiss: () -> Unit,
-    showMeshSimulator: Boolean,
-    onMeshSimulatorDismiss: () -> Unit,
 ) {
     val privateChatSheetPeer by viewModel.privateChatSheetPeer.collectAsStateWithLifecycle()
 
@@ -577,14 +568,6 @@ private fun ChatDialogs(
                 onMeshPeerListDismiss()
                 viewModel.showVerificationSheet(fromSidebar = true)
             }
-        )
-    }
-
-    if (showMeshSimulator) {
-        com.bitchat.android.ui.simulation.MeshSimulatorSheet(
-            isPresented = showMeshSimulator,
-            onDismiss = onMeshSimulatorDismiss,
-            viewModel = viewModel
         )
     }
 

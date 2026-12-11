@@ -1,9 +1,7 @@
 package com.bitchat.android.ui.emergency
 
-import androidx.compose.animation.*
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -14,27 +12,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bitchat.android.features.emergency.EmergencyAck
 import com.bitchat.android.features.emergency.EmergencyBeacon
-import com.bitchat.android.features.emergency.EmergencyManager
 import com.bitchat.android.features.emergency.EmergencySeverity
+import com.bitchat.android.features.emergency.RssiProximity
 import com.bitchat.android.geohash.SystemLocationProvider
 import com.bitchat.android.ui.ChatViewModel
 import java.text.SimpleDateFormat
 import java.util.*
 
 /**
- * Top alert banner showing active distress alerts across the BLE mesh,
- * or status of the user's ongoing SOS broadcast.
+ * Top triage banner showing active distress alerts sorted by severity,
+ * unclaimed priority, lowest battery, and wait time — with GPS confidence,
+ * indoor BLE RSSI proximity fallback, and responder de-confliction.
  */
 @Composable
 fun EmergencyAlertBanner(
     viewModel: ChatViewModel,
     onOpenSosDialog: () -> Unit,
-    onOpenSimulator: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val emergencyManager = viewModel.emergencyManager
@@ -42,6 +42,7 @@ fun EmergencyAlertBanner(
     val myActiveSos by emergencyManager.myActiveSos.collectAsStateWithLifecycle()
     val responders by emergencyManager.responders.collectAsStateWithLifecycle()
     val respondedBeaconIds by emergencyManager.respondedBeaconIds.collectAsStateWithLifecycle()
+    val peerRssiMap by viewModel.peerRSSI.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     var myLocation by remember { mutableStateOf<android.location.Location?>(null) }
@@ -51,6 +52,10 @@ fun EmergencyAlertBanner(
         locationProvider.getLastKnownLocation { loc ->
             myLocation = loc
         }
+    }
+
+    val sortedBeacons = remember(activeBeacons, responders) {
+        EmergencyBeacon.sortByTriagePriority(activeBeacons, responders)
     }
 
     Column(
@@ -89,13 +94,13 @@ fun EmergencyAlertBanner(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "🚨 DISASTER SOS BROADCASTING",
+                                text = "🚨 DISASTER SOS BROADCASTING (#${mySos.sequenceNumber})",
                                 color = Color(0xFFFF4444),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
                             val responderText = if (ackList.isEmpty()) {
-                                "Waiting for nearby responders..."
+                                "High-TX Override active • Waiting for responders..."
                             } else {
                                 "✓ ${ackList.size} responder(s) incoming: " +
                                         ackList.joinToString(", ") { it.responderNickname }
@@ -109,43 +114,28 @@ fun EmergencyAlertBanner(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(
-                            onClick = onOpenSimulator,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E88E5)),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text(
-                                text = "Simulate",
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Button(
-                            onClick = { viewModel.cancelSos() },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C851)),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text(
-                                text = "I am Safe",
-                                color = Color.Black,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                    Button(
+                        onClick = { viewModel.cancelSos() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C851)),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text(
+                            text = "I am Safe",
+                            color = Color.Black,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
         }
 
-        // 2. Incoming Distress Beacons from Nearby Mesh Peers
-        activeBeacons.forEach { beacon ->
+        // 2. Incoming Distress Beacons Sorted by Triage Priority
+        sortedBeacons.forEach { beacon ->
             val ackList = responders[beacon.id] ?: emptyList()
             val hasResponded = respondedBeaconIds.contains(beacon.id)
+            val peerRssi = peerRssiMap[beacon.senderPeerID]
 
             val distanceMeters = remember(myLocation, beacon.latitude, beacon.longitude) {
                 emergencyManager.calculateDistanceMeters(
@@ -155,12 +145,13 @@ fun EmergencyAlertBanner(
                     beacon.longitude
                 )
             }
-            val distanceStr = emergencyManager.formatDistance(distanceMeters)
+            val distanceStr = emergencyManager.formatDistance(distanceMeters, peerRssi)
 
             IncomingSosCard(
                 beacon = beacon,
                 distanceStr = distanceStr,
-                ackListSize = ackList.size,
+                peerRssi = peerRssi,
+                ackList = ackList,
                 hasResponded = hasResponded,
                 onRespond = {
                     viewModel.respondToSos(beacon)
@@ -174,7 +165,8 @@ fun EmergencyAlertBanner(
 private fun IncomingSosCard(
     beacon: EmergencyBeacon,
     distanceStr: String,
-    ackListSize: Int,
+    peerRssi: Int?,
+    ackList: List<EmergencyAck>,
     hasResponded: Boolean,
     onRespond: () -> Unit
 ) {
@@ -188,6 +180,8 @@ private fun IncomingSosCard(
     val timeFormatted = remember(beacon.timestamp) {
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(beacon.timestamp))
     }
+    val isStaleLocation = beacon.isLocationStaleOrEstimated()
+    val rssiProximity = RssiProximity.fromRssi(peerRssi)
 
     Card(
         modifier = Modifier
@@ -201,7 +195,7 @@ private fun IncomingSosCard(
                 .fillMaxWidth()
                 .padding(10.dp)
         ) {
-            // Header Row: Severity badge, sender, time
+            // Header Row: Severity badge, sender, verification, time
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -227,10 +221,19 @@ private fun IncomingSosCard(
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
                     )
+                    if (beacon.signerPublicKey != null) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = "Ed25519 Signed",
+                            tint = Color(0xFF00C851),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
 
                 Text(
-                    text = timeFormatted,
+                    text = "$timeFormatted • #${beacon.sequenceNumber}",
                     color = Color.Gray,
                     fontSize = 11.sp
                 )
@@ -238,18 +241,32 @@ private fun IncomingSosCard(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // Metadata Row: Distance, Battery, GPS coords
+            // Metadata Row: Distance / RSSI Proximity, Stale GPS Flag, Battery
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "📍 $distanceStr",
-                    color = Color(0xFF33B5E5),
+                    color = if (rssiProximity == RssiProximity.IMMEDIATE) Color(0xFF00E676) else Color(0xFF33B5E5),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
                 )
+                if (isStaleLocation) {
+                    Surface(
+                        color = Color(0x33FFBB33),
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = "Est./Stale",
+                            color = Color(0xFFFFBB33),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 if (beacon.batteryPercent >= 0) {
                     Text(
                         text = "⚡ ${beacon.batteryPercent}% batt",
@@ -273,26 +290,26 @@ private fun IncomingSosCard(
                     text = "\"${beacon.note}\"",
                     color = Color(0xFFEEEEEE),
                     fontSize = 12.sp,
-                    fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                    fontStyle = FontStyle.Italic
                 )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Footer: Responder count and Action Button
+            // Footer: Responder De-confliction Status & Action Button
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val responderText = if (ackListSize > 0) {
-                    "✓ $ackListSize responder(s) en route"
-                } else {
-                    "No responders yet"
+                val responderText = when {
+                    ackList.size == 1 -> "✓ Claimed by @${ackList.first().responderNickname}"
+                    ackList.size > 1 -> "✓ Claimed by @${ackList.first().responderNickname} (+${ackList.size - 1})"
+                    else -> "Unclaimed • Needs responder"
                 }
                 Text(
                     text = responderText,
-                    color = if (ackListSize > 0) Color(0xFF00C851) else Color(0xFFFFBB33),
+                    color = if (ackList.isNotEmpty()) Color(0xFF00C851) else Color(0xFFFFBB33),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -301,7 +318,7 @@ private fun IncomingSosCard(
                     Surface(
                         color = Color(0x3300C851),
                         shape = RoundedCornerShape(4.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF00C851))
+                        border = BorderStroke(1.dp, Color(0xFF00C851))
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -351,4 +368,3 @@ private fun IncomingSosCard(
         }
     }
 }
-

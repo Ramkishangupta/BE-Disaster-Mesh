@@ -56,6 +56,22 @@ class PowerManager(private val context: Context) : LifecycleEventObserver {
     private var isCharging = false
     private var batteryLevel = 100
     private var isAppInBackground = true
+
+    // SOS Power Override: keeps High TX and permissive RSSI even on critical battery
+    @Volatile
+    private var isSosEmergencyActive = false
+
+    fun setSosEmergencyMode(active: Boolean) {
+        if (isSosEmergencyActive == active) return
+        isSosEmergencyActive = active
+        Log.w(TAG, "🚨 SOS Emergency Power Override: ${if (active) "ENABLED (High TX + -95 dBm)" else "DISABLED"}")
+        delegate?.onPowerModeChanged(currentMode)
+        if (shouldUseDutyCycle()) {
+            startDutyCycle()
+        } else {
+            stopDutyCycle()
+        }
+    }
     
     private val powerScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var dutyCycleJob: Job? = null
@@ -178,6 +194,15 @@ class PowerManager(private val context: Context) : LifecycleEventObserver {
      * Get advertising settings optimized for current power mode
      */
     fun getAdvertiseSettings(): AdvertiseSettings {
+        // Override dying-phone power throttling so trapped victims stay reachable across 20-30m
+        if (isSosEmergencyActive) {
+            return AdvertiseSettings.Builder()
+                .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_BALANCED)
+                .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+                .setConnectable(true)
+                .setTimeout(0)
+                .build()
+        }
         return when (currentMode) {
             PowerMode.PERFORMANCE -> AdvertiseSettings.Builder()
                 .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
@@ -225,6 +250,7 @@ class PowerManager(private val context: Context) : LifecycleEventObserver {
      * Get RSSI filter threshold for current power mode
      */
     fun getRSSIThreshold(): Int {
+        if (isSosEmergencyActive) return -95
         return when (currentMode) {
             PowerMode.PERFORMANCE -> -95
             PowerMode.BALANCED -> -85
@@ -304,11 +330,16 @@ class PowerManager(private val context: Context) : LifecycleEventObserver {
             return
         }
         
-        val (onDuration, offDuration) = when (currentMode) {
-            PowerMode.BALANCED -> SCAN_ON_DURATION_NORMAL to SCAN_OFF_DURATION_NORMAL
-            PowerMode.POWER_SAVER -> SCAN_ON_DURATION_POWER_SAVE to SCAN_OFF_DURATION_POWER_SAVE
-            PowerMode.ULTRA_LOW_POWER -> SCAN_ON_DURATION_ULTRA_LOW to SCAN_OFF_DURATION_ULTRA_LOW
-            PowerMode.PERFORMANCE -> return // No duty cycle
+        val (onDuration, offDuration) = if (isSosEmergencyActive && currentMode == PowerMode.ULTRA_LOW_POWER) {
+            // Burst duty-cycle: save battery via 20s scan sleep while High-TX advertising stays active
+            4_000L to 20_000L
+        } else {
+            when (currentMode) {
+                PowerMode.BALANCED -> SCAN_ON_DURATION_NORMAL to SCAN_OFF_DURATION_NORMAL
+                PowerMode.POWER_SAVER -> SCAN_ON_DURATION_POWER_SAVE to SCAN_OFF_DURATION_POWER_SAVE
+                PowerMode.ULTRA_LOW_POWER -> SCAN_ON_DURATION_ULTRA_LOW to SCAN_OFF_DURATION_ULTRA_LOW
+                PowerMode.PERFORMANCE -> return // No duty cycle
+            }
         }
         
         dutyCycleJob = powerScope.launch {

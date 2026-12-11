@@ -6,6 +6,7 @@ import com.bitchat.android.model.RoutedPacket
 import com.bitchat.android.protocol.BitchatPacket
 import com.bitchat.android.util.toHexString
 import kotlinx.coroutines.*
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
 /**
@@ -19,7 +20,11 @@ class PacketRelayManager(private val myPeerID: String) {
     
     companion object {
         private const val TAG = "PacketRelayManager"
+        private const val EMERGENCY_RELAY_COOLDOWN_MS = 15_000L
     }
+
+    // Per-sender rate-limiter to mitigate Sybil SOS flooding while allowing 20s periodic updates
+    private val lastEmergencyRelayBySender = ConcurrentHashMap<String, Long>()
     
     private fun isRelayEnabled(): Boolean = try {
         com.bitchat.android.ui.debug.DebugSettingsManager.getInstance().packetRelayEnabled.value
@@ -132,9 +137,25 @@ class PacketRelayManager(private val myPeerID: String) {
      * Determine if we should relay this packet based on type and network conditions
      */
     private fun shouldRelayPacket(packet: BitchatPacket, fromPeerID: String): Boolean {
-        // Always relay emergency distress beacons and responder ACKs
-        if (packet.type == MessageType.EMERGENCY_BEACON.value || packet.type == MessageType.EMERGENCY_ACK.value) {
-            Log.w(TAG, "🚨 Emergency packet detected (type=${packet.type}), guaranteed relaying")
+        // Emergency distress beacons and responder ACKs bypass adaptive congestion drops,
+        // subject to per-sender rate-limiting to prevent Sybil spam storms.
+        if (packet.type == MessageType.EMERGENCY_BEACON.value) {
+            val isCancellation = packet.payload.isNotEmpty() && (packet.payload[0].toInt() and 0x02) == 0
+            if (!isCancellation) {
+                val senderKey = packet.senderID.toHexString()
+                val now = System.currentTimeMillis()
+                val prev = lastEmergencyRelayBySender[senderKey] ?: 0L
+                if (now - prev < EMERGENCY_RELAY_COOLDOWN_MS) {
+                    Log.d(TAG, "🛡️ Rate-limiting rapid EMERGENCY_BEACON relay from $senderKey")
+                    return false
+                }
+                lastEmergencyRelayBySender[senderKey] = now
+            }
+            Log.w(TAG, "🚨 Emergency beacon detected (type=${packet.type}), guaranteed relaying")
+            return true
+        }
+        if (packet.type == MessageType.EMERGENCY_ACK.value) {
+            Log.w(TAG, "🤝 Emergency ACK detected (type=${packet.type}), guaranteed relaying")
             return true
         }
 
@@ -171,7 +192,14 @@ class PacketRelayManager(private val myPeerID: String) {
     /**
      * Actually broadcast the packet for relay
      */
-    private fun relayPacket(routed: RoutedPacket) {
+    private suspend fun relayPacket(routed: RoutedPacket) {
+        val networkSize = delegate?.getNetworkSize() ?: 1
+        if (networkSize > 1) {
+            val isEmergency = routed.packet.type == MessageType.EMERGENCY_BEACON.value ||
+                routed.packet.type == MessageType.EMERGENCY_ACK.value
+            val jitterMs = if (isEmergency) Random.nextLong(15L, 55L) else Random.nextLong(20L, 95L)
+            delay(jitterMs)
+        }
         Log.d(TAG, "🔄 Relaying packet type ${routed.packet.type} with TTL ${routed.packet.ttl}")
         delegate?.broadcastPacket(routed)
     }

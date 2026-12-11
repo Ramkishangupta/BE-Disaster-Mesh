@@ -989,11 +989,20 @@ class BluetoothMeshService(val context: Context) {
     /**
      * Broadcast high-priority disaster SOS beacon across the BLE mesh network
      */
+    fun setSosEmergencyActive(active: Boolean) {
+        connectionManager.setSosEmergencyMode(active)
+    }
+
     fun broadcastEmergencyBeacon(beacon: com.bitchat.android.features.emergency.EmergencyBeacon) {
         serviceScope.launch {
             try {
-                Log.w(TAG, "🚨 Broadcasting EmergencyBeacon: id=${beacon.id}, severity=${beacon.severity.title}")
-                val payload = beacon.encode()
+                Log.w(TAG, "🚨 Broadcasting EmergencyBeacon: id=${beacon.id}, seq=${beacon.sequenceNumber}, severity=${beacon.severity.title}")
+                val beaconWithKey = if (beacon.signerPublicKey == null) {
+                    beacon.copy(signerPublicKey = encryptionService.getSigningPublicKey())
+                } else {
+                    beacon
+                }
+                val payload = beaconWithKey.encode()
                 val packet = BitchatPacket(
                     version = 1u,
                     type = MessageType.EMERGENCY_BEACON.value,
@@ -1017,13 +1026,18 @@ class BluetoothMeshService(val context: Context) {
     fun sendEmergencyAck(ack: com.bitchat.android.features.emergency.EmergencyAck, victimPeerID: String) {
         serviceScope.launch {
             try {
-                Log.w(TAG, "🤝 Sending EmergencyAck to victim $victimPeerID for beacon ${ack.beaconId}")
-                val payload = ack.encode()
+                Log.w(TAG, "🤝 Broadcasting EmergencyAck (target=$victimPeerID) for beacon ${ack.beaconId}")
+                val ackWithMeta = ack.copy(
+                    targetVictimPeerID = ack.targetVictimPeerID.ifEmpty { victimPeerID },
+                    signerPublicKey = ack.signerPublicKey ?: encryptionService.getSigningPublicKey()
+                )
+                val payload = ackWithMeta.encode()
                 val packet = BitchatPacket(
                     version = 1u,
                     type = MessageType.EMERGENCY_ACK.value,
                     senderID = hexStringToByteArray(myPeerID),
-                    recipientID = hexStringToByteArray(victimPeerID),
+                    // Broadcast mesh-wide so peer responders see victim is claimed
+                    recipientID = SpecialRecipients.BROADCAST,
                     timestamp = System.currentTimeMillis().toULong(),
                     payload = payload,
                     ttl = com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS

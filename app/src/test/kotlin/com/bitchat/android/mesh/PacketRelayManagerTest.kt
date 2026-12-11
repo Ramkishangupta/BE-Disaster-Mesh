@@ -103,6 +103,31 @@ class PacketRelayManagerTest {
         verify(delegate).broadcastPacket(any())
     }
 
+    @Test
+    fun `emergency beacon bypasses adaptive drop and enforces rate limit except cancellation`() = runTest {
+        whenever(delegate.getNetworkSize()).thenReturn(150)
+
+        val activeSos = BitchatPacket(
+            type = MessageType.EMERGENCY_BEACON.value,
+            senderID = hexStringToPeerBytes(otherPeerID),
+            recipientID = byteArrayOf(0,0,0,0,0,0,0,0),
+            timestamp = System.currentTimeMillis().toULong(),
+            payload = byteArrayOf(0x02), // bit 0x02 set => active SOS
+            ttl = 7u
+        )
+        // First SOS relays even at networkSize = 150
+        packetRelayManager.handlePacketRelay(RoutedPacket(activeSos, otherPeerID))
+        // Immediate duplicate flood from same sender within 15s is rate-limited
+        packetRelayManager.handlePacketRelay(RoutedPacket(activeSos.copy(timestamp = (System.currentTimeMillis() + 100).toULong()), otherPeerID))
+
+        verify(delegate, org.mockito.kotlin.times(1)).broadcastPacket(any())
+
+        // Cancellation (bit 0x02 cleared) bypasses cooldown immediately
+        val cancelSos = activeSos.copy(payload = byteArrayOf(0x00))
+        packetRelayManager.handlePacketRelay(RoutedPacket(cancelSos, otherPeerID))
+        verify(delegate, org.mockito.kotlin.times(2)).broadcastPacket(any())
+    }
+
     private fun hexStringToPeerBytes(hex: String): ByteArray {
         val result = ByteArray(8)
         var idx = 0

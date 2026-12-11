@@ -227,8 +227,7 @@ fun ChatHeaderContent(
     onShowAppInfo: () -> Unit,
     onLocationChannelsClick: () -> Unit,
     onLocationNotesClick: () -> Unit,
-    onSosClick: () -> Unit = {},
-    onSimulatorClick: () -> Unit = {}
+    onSosClick: () -> Unit = {}
 ) {
     val colorScheme = MaterialTheme.colorScheme
 
@@ -253,7 +252,6 @@ fun ChatHeaderContent(
                 onLocationChannelsClick = onLocationChannelsClick,
                 onLocationNotesClick = onLocationNotesClick,
                 onSosClick = onSosClick,
-                onSimulatorClick = onSimulatorClick,
                 viewModel = viewModel
             )
         }
@@ -336,7 +334,6 @@ private fun MainHeader(
     onLocationChannelsClick: () -> Unit,
     onLocationNotesClick: () -> Unit,
     onSosClick: () -> Unit = {},
-    onSimulatorClick: () -> Unit = {},
     viewModel: ChatViewModel
 ) {
     val colorScheme = MaterialTheme.colorScheme

@@ -13,7 +13,8 @@ class EmergencyBeaconTest {
     private val responderPeerID = "8877665544332211"
 
     @Test
-    fun `test emergency beacon with full telemetry round trips`() {
+    fun `test emergency beacon with full telemetry and pubkey round trips`() {
+        val samplePubKey = ByteArray(32) { (it + 1).toByte() }
         val beacon = EmergencyBeacon(
             id = "EMERGENCY-UUID-1234",
             senderPeerID = samplePeerID,
@@ -25,7 +26,10 @@ class EmergencyBeaconTest {
             batteryPercent = 42,
             timestamp = 1700000000000L,
             note = "Severe bleeding, trapped in elevator",
-            active = true
+            active = true,
+            sequenceNumber = 4,
+            fixAgeSeconds = 18,
+            signerPublicKey = samplePubKey
         )
 
         val encoded = beacon.encode()
@@ -44,6 +48,9 @@ class EmergencyBeaconTest {
         assertEquals(beacon.timestamp, decoded.timestamp)
         assertEquals(beacon.note, decoded.note)
         assertTrue("Beacon should be active", decoded.active)
+        assertEquals(4, decoded.sequenceNumber)
+        assertEquals(18, decoded.fixAgeSeconds)
+        assertArrayEquals(samplePubKey, decoded.signerPublicKey)
     }
 
     @Test
@@ -72,6 +79,9 @@ class EmergencyBeaconTest {
         assertEquals(15, decoded.batteryPercent)
         assertEquals(EmergencySeverity.TRAPPED_SEARCH_RESCUE, decoded.severity)
         assertEquals("Basement collapsed, no GPS signal", decoded.note)
+        assertEquals(1, decoded.sequenceNumber)
+        assertEquals(-1, decoded.fixAgeSeconds)
+        assertNull(decoded.signerPublicKey)
     }
 
     @Test
@@ -86,7 +96,8 @@ class EmergencyBeaconTest {
             batteryPercent = 88,
             timestamp = 1700000002000L,
             note = "Rescued, all safe",
-            active = false
+            active = false,
+            sequenceNumber = 7
         )
 
         val encoded = beacon.encode()
@@ -94,6 +105,85 @@ class EmergencyBeaconTest {
 
         assertNotNull(decoded)
         assertFalse("Beacon active flag must be false", decoded!!.active)
+        assertEquals(7, decoded.sequenceNumber)
+    }
+
+    @Test
+    fun `test gps staleness and low accuracy detection`() {
+        val freshGps = EmergencyBeacon(
+            id = "GPS-1",
+            senderPeerID = samplePeerID,
+            senderNickname = "Alice",
+            severity = EmergencySeverity.CRITICAL_MEDICAL,
+            latitude = 12.97,
+            longitude = 77.59,
+            accuracyMeters = 12.0f,
+            fixAgeSeconds = 45
+        )
+        assertFalse(freshGps.isLocationStaleOrEstimated())
+
+        val coarseGps = freshGps.copy(accuracyMeters = 85.0f)
+        assertTrue(coarseGps.isLocationStaleOrEstimated())
+
+        val staleGps = freshGps.copy(fixAgeSeconds = 600)
+        assertTrue(staleGps.isLocationStaleOrEstimated())
+
+        val noGps = freshGps.copy(latitude = null, longitude = null, fixAgeSeconds = 600)
+        assertFalse(noGps.isLocationStaleOrEstimated())
+    }
+
+    @Test
+    fun `test deterministic triage sorting prioritizes severity unclaimed and dying battery`() {
+        val bSupplies = EmergencyBeacon(
+            id = "B1", senderPeerID = "p1", senderNickname = "SuppliesLow",
+            severity = EmergencySeverity.SUPPLIES_WATER, batteryPercent = 5, timestamp = 100L
+        )
+        val bCriticalClaimed = EmergencyBeacon(
+            id = "B2", senderPeerID = "p2", senderNickname = "CritClaimed",
+            severity = EmergencySeverity.CRITICAL_MEDICAL, batteryPercent = 10, timestamp = 200L
+        )
+        val bCriticalHighBatt = EmergencyBeacon(
+            id = "B3", senderPeerID = "p3", senderNickname = "CritHighBatt",
+            severity = EmergencySeverity.CRITICAL_MEDICAL, batteryPercent = 80, timestamp = 50L
+        )
+        val bCriticalDying = EmergencyBeacon(
+            id = "B4", senderPeerID = "p4", senderNickname = "CritDying",
+            severity = EmergencySeverity.CRITICAL_MEDICAL, batteryPercent = 7, timestamp = 300L
+        )
+
+        val responders = mapOf(
+            "B2" to listOf(
+                EmergencyAck(
+                    beaconId = "B2",
+                    responderPeerID = responderPeerID,
+                    responderNickname = "Medic",
+                    targetVictimPeerID = "p2"
+                )
+            )
+        )
+
+        val sorted = EmergencyBeacon.sortByTriagePriority(
+            listOf(bSupplies, bCriticalClaimed, bCriticalHighBatt, bCriticalDying),
+            responders
+        )
+
+        // Expected order:
+        // 1. B4 (Critical, unclaimed, 7% battery)
+        // 2. B3 (Critical, unclaimed, 80% battery)
+        // 3. B2 (Critical, claimed -> pushed after unclaimed Criticals)
+        // 4. B1 (Supplies)
+        assertEquals(listOf("B4", "B3", "B2", "B1"), sorted.map { it.id })
+    }
+
+    @Test
+    fun `test rssi proximity thresholds`() {
+        assertEquals(RssiProximity.IMMEDIATE, RssiProximity.fromRssi(-52))
+        assertEquals(RssiProximity.IMMEDIATE, RssiProximity.fromRssi(-60))
+        assertEquals(RssiProximity.NEAR, RssiProximity.fromRssi(-70))
+        assertEquals(RssiProximity.NEAR, RssiProximity.fromRssi(-80))
+        assertEquals(RssiProximity.FAR, RssiProximity.fromRssi(-91))
+        assertEquals(RssiProximity.UNKNOWN, RssiProximity.fromRssi(null))
+        assertEquals(RssiProximity.UNKNOWN, RssiProximity.fromRssi(0))
     }
 
     @Test
@@ -112,7 +202,8 @@ class EmergencyBeaconTest {
     }
 
     @Test
-    fun `test emergency responder ack round trips`() {
+    fun `test emergency responder ack with target victim and pubkey round trips`() {
+        val responderKey = ByteArray(32) { 0x5A }
         val ack = EmergencyAck(
             beaconId = "EMERGENCY-UUID-1234",
             responderPeerID = responderPeerID,
@@ -120,7 +211,9 @@ class EmergencyBeaconTest {
             responderLatitude = 12.972000,
             responderLongitude = 77.595000,
             timestamp = 1700000050000L,
-            message = "En route with medical kit, 2 minutes out"
+            message = "En route with medical kit, 2 minutes out",
+            targetVictimPeerID = samplePeerID,
+            signerPublicKey = responderKey
         )
 
         val encoded = ack.encode()
@@ -133,6 +226,8 @@ class EmergencyBeaconTest {
         assertEquals(ack.responderLatitude!!, decoded.responderLatitude!!, 0.00001)
         assertEquals(ack.responderLongitude!!, decoded.responderLongitude!!, 0.00001)
         assertEquals(ack.message, decoded.message)
+        assertEquals(samplePeerID, decoded.targetVictimPeerID)
+        assertArrayEquals(responderKey, decoded.signerPublicKey)
     }
 
     @Test
@@ -143,7 +238,9 @@ class EmergencyBeaconTest {
             senderNickname = "Alice",
             severity = EmergencySeverity.HAZARD_WARNING,
             note = "Gas leak in block B",
-            active = true
+            active = true,
+            sequenceNumber = 3,
+            fixAgeSeconds = 12
         )
 
         val payload = beacon.encode()
@@ -170,6 +267,7 @@ class EmergencyBeaconTest {
         assertNotNull(decodedBeacon)
         assertEquals(EmergencySeverity.HAZARD_WARNING, decodedBeacon!!.severity)
         assertEquals("Gas leak in block B", decodedBeacon.note)
+        assertEquals(3, decodedBeacon.sequenceNumber)
+        assertEquals(12, decodedBeacon.fixAgeSeconds)
     }
 }
-
